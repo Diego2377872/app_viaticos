@@ -1,0 +1,63 @@
+name: Respaldo semanal de la base de datos
+
+# Copia completa de la tabla actividades1 (JSON + CSV) y de las imágenes adjuntas
+# al repositorio PRIVADO Diego2377872/app_viaticos_respaldos.
+# Todos los domingos 08:00 UTC (05:00 hora de Paraguay) y manualmente desde Actions.
+
+on:
+  schedule:
+    - cron: '0 8 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: respaldo
+  cancel-in-progress: false
+
+jobs:
+  respaldo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout (scripts)
+        uses: actions/checkout@v4
+
+      - name: Clonar repositorio privado de respaldos
+        env:
+          DEPLOY_KEY: ${{ secrets.BACKUP_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/respaldo_key
+          chmod 600 ~/.ssh/respaldo_key
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/respaldo_key -o IdentitiesOnly=yes"
+          git clone git@github.com:Diego2377872/app_viaticos_respaldos.git respaldos
+
+      - name: Descargar datos de Supabase
+        env:
+          SB_URL: ${{ secrets.SUPABASE_URL }}
+          SB_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: python3 .github/scripts/respaldo.py respaldos
+
+      - name: Guardar respaldo
+        run: |
+          cd respaldos
+          if [ ! -f README.md ]; then
+            cp ../.github/scripts/LEEME_RESPALDOS.md README.md
+          fi
+          git config user.name "respaldo-bot"
+          git config user.email "actions@github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Sin cambios."
+          else
+            git commit -q -m "respaldo: $(date -u '+%Y-%m-%d')"
+            GIT_SSH_COMMAND="ssh -i ~/.ssh/respaldo_key -o IdentitiesOnly=yes" git push -q origin HEAD:main
+            echo "✅ Respaldo guardado en Diego2377872/app_viaticos_respaldos"
+          fi
+
+      - name: Borrar la llave temporal
+        if: always()
+        run: rm -f ~/.ssh/respaldo_key
