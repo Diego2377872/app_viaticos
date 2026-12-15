@@ -1,51 +1,79 @@
 name: Mantener Supabase Activo
 
+# Supabase Free pausa los proyectos con "poca actividad de base de datos" en 7 días.
+# Su documentación indica que normalmente alcanza con "algunas consultas cada día".
+# Por eso se consulta la base 4 veces al día (cada 6 horas), con varias consultas reales por ejecución.
+
 on:
   schedule:
-    # Se ejecuta cada 5 días (margen de seguridad bajo el límite de 7 días de Supabase Free)
-    - cron: '0 6 */5 * *'
-  workflow_dispatch: # Permite ejecución manual desde la pestaña Actions
+    - cron: '17 */6 * * *'
+  workflow_dispatch: # Ejecución manual desde la pestaña Actions
 
 permissions:
   contents: write
   actions: write
 
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SB_URL: ${{ secrets.SUPABASE_URL }}
+      SB_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Hacer consulta real a la API de Supabase
+      - name: Consultas reales a la base de datos
         run: |
-          HTTP_STATUS=$(curl -s -o /tmp/response.json -w "%{http_code}" \
-            -X GET "${{ secrets.SUPABASE_URL }}/rest/v1/actividades1?select=id&limit=1" \
-            -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" \
-            -H "Authorization: Bearer ${{ secrets.SUPABASE_ANON_KEY }}")
-
-          echo "Código de respuesta HTTP: $HTTP_STATUS"
-          cat /tmp/response.json
-
-          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
-            echo "::error::El ping a Supabase falló (HTTP $HTTP_STATUS). El proyecto podría pausarse por inactividad."
+          set -u
+          query () {
+            # $1 = descripción, $2 = ruta REST, $3 = cabecera extra opcional
+            local intento code rc
+            for intento in 1 2 3; do
+              code=$(curl -s -o /tmp/resp.txt -w "%{http_code}" --max-time 30 \
+                "$SB_URL/rest/v1/$2" \
+                -H "apikey: $SB_KEY" -H "Authorization: Bearer $SB_KEY" ${3:+-H "$3"})
+              rc=$?
+              if [ "$rc" -eq 6 ]; then
+                echo "::error::No existe la dirección de Supabase (DNS). El proyecto está PAUSADO o fue eliminado. Restaurarlo en https://supabase.com/dashboard (botón Resume/Restore project)."
+                exit 1
+              fi
+              if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
+                echo "✅ $1 -> HTTP $code"
+                return 0
+              fi
+              echo "Intento $intento: $1 -> HTTP $code (curl $rc). Reintentando..."
+              sleep $((intento * 10))
+            done
+            echo "::error::$1 falló tras 3 intentos (HTTP $code)."
             exit 1
-          fi
+          }
+          query "Último registro"        "actividades1?select=id,fecha_desde&order=fecha_desde.desc&limit=1"
+          query "Conteo de registros"    "actividades1?select=id&limit=1" "Prefer: count=exact"
+          query "Registros del año"      "actividades1?select=id,lugar,monto&fecha_desde=gte.$(date -u +%Y)-01-01&limit=20"
+          echo "Proyecto Supabase consultado correctamente: $(date -u '+%Y-%m-%d %H:%M UTC')"
 
-          echo "✅ Ping exitoso. Proyecto Supabase mantenido activo."
-
-      - name: Registrar actividad en el repositorio (evita el auto-disable de GitHub a los 60 días)
+      - name: Registrar actividad en el repositorio (1 vez por semana, evita el auto-disable de GitHub)
         run: |
+          FILE=.github/keepalive/last_ping.txt
           mkdir -p .github/keepalive
-          echo "Último ping exitoso: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" > .github/keepalive/last_ping.txt
-          git config user.name "keepalive-bot"
-          git config user.email "actions@github.com"
-          git add .github/keepalive/last_ping.txt
-          if ! git diff --cached --quiet; then
+          LAST=$(grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' "$FILE" 2>/dev/null | head -1 || true)
+          DIAS=999
+          if [ -n "$LAST" ]; then DIAS=$(( ( $(date -u +%s) - $(date -u -d "$LAST" +%s) ) / 86400 )); fi
+          if [ "$DIAS" -ge 7 ]; then
+            echo "Último ping exitoso: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" > "$FILE"
+            git config user.name "keepalive-bot"
+            git config user.email "actions@github.com"
+            git add "$FILE"
             git commit -m "chore: keep-alive ping $(date -u '+%Y-%m-%d')"
             git push
           else
-            echo "Sin cambios para commitear."
+            echo "Último commit de actividad hace $DIAS días; no hace falta otro."
           fi
 
       - name: Reactivar el workflow si GitHub lo deshabilitó por inactividad
