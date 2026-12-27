@@ -8,9 +8,15 @@ on:
   schedule:
     - cron: '0 8 * * 0'
   workflow_dispatch:
+    inputs:
+      forzar:
+        description: 'Aceptar aunque haya muchos menos registros que en el respaldo anterior'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: respaldo
@@ -38,8 +44,14 @@ jobs:
       - name: Descargar datos de Supabase
         env:
           SB_URL: ${{ secrets.SUPABASE_URL }}
-          SB_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: python3 .github/scripts/respaldo.py respaldos
+          SB_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FORZAR: ${{ inputs.forzar && '1' || '0' }}
+        run: |
+          if [ -z "$SB_KEY" ]; then
+            echo "::error::Falta el secreto SUPABASE_SERVICE_ROLE_KEY (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          python3 .github/scripts/respaldo.py respaldos
 
       - name: Guardar respaldo
         run: |
@@ -61,3 +73,15 @@ jobs:
       - name: Borrar la llave temporal
         if: always()
         run: rm -f ~/.ssh/respaldo_key
+
+      - name: Avisar si el respaldo falló
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITULO: '⚠️ Falló el respaldo semanal de Viajes UGR'
+        run: |
+          n=$(gh issue list --state open --search "in:title \"respaldo semanal\"" --json number,title --jq "[.[] | select(.title==\"$TITULO\") | .number][0] // empty")
+          CUERPO="Los respaldos anteriores no se tocaron. Detalle: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          if [ -z "$n" ]; then gh issue create --title "$TITULO" --body "$CUERPO" --assignee "$GITHUB_REPOSITORY_OWNER"
+          else gh issue comment "$n" --body "$CUERPO"; fi

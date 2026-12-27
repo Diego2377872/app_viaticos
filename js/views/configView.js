@@ -2,6 +2,7 @@
 import { getState, subscribe, setPrefs } from '../core/store.js';
 import { CONFIG, COLUMNS, STORAGE_KEYS } from '../config.js';
 import * as actions from '../core/actions.js';
+import { ROLES, esAdmin, cambiarClave, cerrarSesion } from '../core/sesion.js';
 import { describeFilters } from '../services/queryModel.js';
 import { confirmDialog } from '../components/modal.js';
 import { toast } from '../components/toast.js';
@@ -14,6 +15,18 @@ const seg = (name, current, options) => `<div class="segmented" role="group" dat
 
 export function mount(section) {
   let stale = false;
+  let usuarios = null;
+  const usuariosHtml = () => (!usuarios ? '<span class="skeleton-bar w-60"></span>' : `${usuarios.map((u) => `<div class="setting-row" data-uid="${esc(u.id)}">
+      <div class="lbl"><strong>${esc(u.nombre || u.correo)}</strong><small>${esc(u.correo)}${u.activo ? '' : ' · sin acceso'}</small></div>
+      <select class="w-auto" data-rol aria-label="Rol de ${esc(u.correo)}">${Object.entries(ROLES).map(([k, t]) => `<option value="${k}" ${k === u.rol ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <label class="check"><input type="checkbox" data-activo ${u.activo ? 'checked' : ''}> Activo</label></div>`).join('')}
+    <p class="hint">Para agregar a alguien: Supabase → Authentication → Users → Add user. Luego actívelo aquí.</p>`);
+  async function cargarUsuarios() {
+    if (!esAdmin()) return;
+    try { usuarios = await actions.getService().usuarios(); } catch (e) { toast(e.message, 'error'); return; }
+    const c = section.querySelector('[data-usuarios]');
+    if (c) c.innerHTML = usuariosHtml();
+  }
 
   function render() {
     const s = getState();
@@ -26,6 +39,13 @@ export function mount(section) {
       <div class="view-head"><div><h1 class="view-title">Configuración</h1>
         <p class="view-sub">Preferencias de interfaz, tabla, filtros guardados y estado del sistema (se guardan en este dispositivo)</p></div></div>
       <div class="settings-grid">
+        <div class="card"><div class="card-head"><h3><i class="fa-solid fa-user"></i> Mi cuenta</h3></div><div class="card-pad">
+          <div class="setting-row"><div class="lbl"><strong>${esc(s.perfil?.nombre || s.perfil?.correo)}</strong><small>${esc(s.perfil?.correo)} · ${esc(ROLES[s.perfil?.rol] || '')}</small></div></div>
+          ${s.dataMode === 'demo' ? '' : `<form class="clave" data-clave><input type="password" autocomplete="new-password" minlength="10" placeholder="Contraseña nueva (mínimo 10)" aria-label="Contraseña nueva"><button type="submit" class="btn btn-ghost">Cambiar</button></form>
+          <div class="setting-actions"><button type="button" class="btn btn-ghost btn-sm" data-act="salir"><i class="fa-solid fa-right-from-bracket"></i> Cerrar sesión</button></div>`}
+        </div></div>
+        ${esAdmin() ? `<div class="card"><div class="card-head"><h3><i class="fa-solid fa-users"></i> Usuarios</h3></div><div class="card-pad" data-usuarios>${usuariosHtml()}</div></div>` : ''}
+
         <div class="card"><div class="card-head"><h3><i class="fa-solid fa-palette"></i> Apariencia</h3></div><div class="card-pad">
           <div class="setting-row"><div class="lbl"><strong>Tema</strong><small>Claro u oscuro</small></div>${seg('theme', p.theme, [['light', 'Claro', 'fa-sun'], ['dark', 'Oscuro', 'fa-moon']])}</div>
           <div class="setting-row"><div class="lbl"><strong>Densidad de la tabla</strong><small>Altura de las filas</small></div>${seg('density', p.density, [['comfortable', 'Cómoda'], ['compact', 'Compacta']])}</div>
@@ -72,9 +92,8 @@ export function mount(section) {
 
         <div class="card span-full"><div class="card-head"><h3><i class="fa-solid fa-shield-halved"></i> Seguridad e integridad</h3></div><div class="card-pad">
           <div class="note"><i class="fa-solid fa-circle-info"></i><div>
-            La clave de Supabase incluida en la aplicación es la clave <strong>pública (anon)</strong>, diseñada para usarse en el navegador.
-            La protección de los datos depende de las políticas <strong>Row Level Security (RLS)</strong> de la base de datos.
-            Ver recomendaciones (índices, validaciones CHECK y verificación de RLS) en <code>docs/supabase_recomendaciones.sql</code> del repositorio.
+            Los permisos los aplica la base de datos (RLS) según el rol de cada usuario. La clave incluida en la aplicación es pública y, sin iniciar sesión, no da acceso a los registros
+            (una vez ejecutado <code>supabase/03_cerrar_acceso.sql</code>). Cada cambio queda en el historial del registro.
           </div></div>
         </div></div>
       </div>`;
@@ -100,6 +119,12 @@ export function mount(section) {
     }
     const b = e.target.closest('[data-act]');
     if (!b) return;
+    if (b.dataset.act === 'salir') {
+      const n = getState().pendingCount;
+      if (n && !(await confirmDialog({ title: 'Cerrar sesión', message: `Hay ${n} registro(s) sin enviar. Quedarán en este dispositivo y se enviarán cuando usted vuelva a ingresar aquí.`, confirmLabel: 'Cerrar sesión' }))) return;
+      cerrarSesion();
+      return;
+    }
     if (b.dataset.act === 'show-all') setPrefs({ hiddenColumns: [] });
     if (b.dataset.act === 'reset-cols') setPrefs({ hiddenColumns: null, columnWidths: {} });
     if (b.dataset.act === 'refresh') { actions.refreshAll(); toast('Caché limpiada; datos recargados', 'success'); }
@@ -111,7 +136,22 @@ export function mount(section) {
       }
     }
   });
-  section.addEventListener('change', (e) => {
+  section.addEventListener('submit', async (e) => {
+    const f = e.target.closest('[data-clave]');
+    if (!f) return;
+    e.preventDefault();
+    const i = f.querySelector('input');
+    if (i.value.length < 10) { toast('La contraseña debe tener al menos 10 caracteres', 'warning'); return; }
+    try { await cambiarClave(i.value); i.value = ''; toast('Contraseña actualizada', 'success'); } catch (err) { toast(err.message, 'error'); }
+  });
+  section.addEventListener('change', async (e) => {
+    const fila = e.target.closest('[data-uid]');
+    if (fila) {
+      const cambio = e.target.matches('[data-rol]') ? { rol: e.target.value } : { activo: e.target.checked };
+      try { await actions.getService().guardarUsuario(fila.dataset.uid, cambio); toast('Usuario actualizado', 'success'); } catch (err) { toast(err.message, 'error'); }
+      cargarUsuarios();
+      return;
+    }
     const pref = e.target.closest('[data-pref="pageSize"]');
     if (pref) setPrefs({ pageSize: Number(pref.value) });
     const cv = e.target.closest('[data-colvis]');
@@ -128,5 +168,5 @@ export function mount(section) {
       if (section.hidden) stale = true; else render();
     }
   });
-  return { onShow() { if (stale) { stale = false; render(); } } };
+  return { onShow() { if (stale) { stale = false; render(); } cargarUsuarios(); } };
 }

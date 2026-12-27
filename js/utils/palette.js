@@ -9,6 +9,9 @@ const KNOWN = {
   'direccion administrativa': '#6366f1',
   'sin estado': '#94a3b8',
 };
+const VIATICO = { 'No corresponde': '#94a3b8', Pendiente: '#f59e0b', Solicitado: '#0ea5e9', Aprobado: '#8b5cf6', Cobrado: '#10b981', Rendido: '#0f766e' };
+export const viaticoBadge = (v, esc, antes = '') => `<span class="badge" style="--b:${VIATICO[v] || '#94a3b8'}">${antes}${esc(v || '—')}</span>`;
+
 const PALETTE = ['#4361ee', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#ec4899', '#84cc16', '#f97316'];
 
 const normalize = (s) => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');

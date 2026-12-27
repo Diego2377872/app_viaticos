@@ -98,6 +98,7 @@ const num = (v) => (v === '' || v == null || Number.isNaN(Number(v)) ? null : Nu
 /* ------------------------- Filtros del lado servidor ------------------------- */
 
 export function applyFilters(b, q) {
+  b = b.is('eliminado_en', null);
   const { from, toExclusive } = dateBounds(q);
   if (from) b = b.gte('fecha_desde', from);
   if (toExclusive) b = b.lt('fecha_desde', toExclusive);
@@ -143,6 +144,7 @@ export function compileMatcher(q) {
   const colExact = Object.entries(q.columnFilters || {}).filter(([k, v]) => v && EXACT_COLS.has(k));
 
   return (r) => {
+    if (r.eliminado_en) return false;
     const d = r.fecha_desde || '';
     if (from && d < from) return false;
     if (toExclusive && d >= toExclusive) return false;

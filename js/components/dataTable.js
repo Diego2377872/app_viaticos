@@ -10,10 +10,15 @@
 import { getState, setState, subscribe, setQuery, setPrefs, setColumnFilter } from '../core/store.js';
 import { CONFIG } from '../config.js';
 import { escapeHtml as esc, debounce, safeUrl, copyText } from '../utils/dom.js';
-import { fmtNumber, fmtDate, fmtDateTime, fmtTime, plural } from '../utils/format.js';
-import { estadoBadge } from '../utils/palette.js';
+import { fmtNumber, fmtDate, fmtDateTime, fmtTime, fmtPeriod, plural } from '../utils/format.js';
+import { estadoBadge, viaticoBadge } from '../utils/palette.js';
 import { openContextMenu, openMenuAt } from './contextMenu.js';
 import { toast } from './toast.js';
+import { puedeEditar } from '../core/sesion.js';
+import { urlFoto } from '../utils/imagenes.js';
+import { diasDesde, demorado } from '../utils/seguimiento.js';
+
+const celular = window.matchMedia('(max-width: 700px)');
 
 const CHECK_W = 44;
 const ACT_W = 56;
@@ -30,10 +35,11 @@ export function mountDataTable(container, opts) {
       <div class="dt-selbar" data-selbar hidden>
         <span data-selcount></span>
         <button type="button" class="btn btn-ghost btn-sm" data-act="sel-export"><i class="fa-solid fa-download"></i><span>Exportar</span></button>
-        <button type="button" class="btn btn-danger-ghost btn-sm" data-act="sel-delete"><i class="fa-solid fa-trash"></i><span>Eliminar</span></button>
+        <button type="button" class="btn btn-danger-ghost btn-sm" data-act="sel-delete" data-editar><i class="fa-solid fa-trash"></i><span>Eliminar</span></button>
         <button type="button" class="icon-btn sm ghost" data-act="sel-clear" title="Quitar selección" aria-label="Quitar selección"><i class="fa-solid fa-xmark"></i></button>
       </div>
       <div class="dt-actions">
+        <select class="dt-orden" data-orden aria-label="Ordenar"><option value="fecha_desde|desc">Más recientes</option><option value="fecha_desde|asc">Más antiguos</option><option value="monto|desc">Mayor monto</option><option value="km_recorrido|desc">Más km</option></select>
         <button type="button" class="btn btn-ghost btn-sm" data-act="density" title="Alternar densidad de filas"><i class="fa-solid fa-bars-staggered"></i><span>Densidad</span></button>
         <button type="button" class="btn btn-ghost btn-sm" data-act="columns" aria-haspopup="menu"><i class="fa-solid fa-table-columns"></i><span>Columnas</span></button>
         <button type="button" class="btn btn-ghost btn-sm" data-act="export" aria-haspopup="menu"><i class="fa-solid fa-file-export"></i><span>Exportar</span></button>
@@ -137,6 +143,7 @@ export function mountDataTable(container, opts) {
 
   function updateSortIndicators() {
     const { field, dir } = getState().query.sort;
+    $('[data-orden]').value = `${field}|${dir}`;
     headEl.querySelectorAll('th[data-key]').forEach((th) => {
       const c = columns.find((x) => x.key === th.dataset.key);
       if (!c || c.sortable === false) return;
@@ -172,11 +179,11 @@ export function mountDataTable(container, opts) {
       case 'money':
         return `<td class="num mono ${c.emphasis ? 'em' : ''}">${v == null || v === '' ? '<span class="muted">—</span>' : fmtNumber(v)}</td>`;
       case 'viatico':
-        return `<td><span class="pill ${v === 'Sí' ? 'pill-ok' : 'pill-muted'}"><i class="fa-solid ${v === 'Sí' ? 'fa-check' : 'fa-minus'}" aria-hidden="true"></i>${esc(v || '—')}</span></td>`;
+        return `<td>${viaticoBadge(v, esc)}</td>`;
       case 'images': {
         const imgs = Array.isArray(v) ? v : [];
         if (!imgs.length) return '<td><span class="muted">—</span></td>';
-        return `<td><div class="thumbs">${imgs.slice(0, 3).map((u) => `<img src="${esc(safeUrl(u))}" alt="Evidencia" loading="lazy" decoding="async" data-act="open-evid">`).join('')}${imgs.length > 3 ? `<span class="more">+${imgs.length - 3}</span>` : ''}</div></td>`;
+        return `<td><div class="thumbs">${imgs.slice(0, 3).map((u) => `<img src="${esc(safeUrl(urlFoto(u)))}" alt="Evidencia" loading="lazy" decoding="async" data-act="open-evid">`).join('')}${imgs.length > 3 ? `<span class="more">+${imgs.length - 3}</span>` : ''}</div></td>`;
       }
       case 'datetime':
         return `<td class="mono">${fmtDateTime(v)}</td>`;
@@ -192,7 +199,23 @@ export function mountDataTable(container, opts) {
     return Array.from({ length: n }, () => `<tr class="sk">${tds}</tr>`).join('');
   }
 
+  /** Celular: cada registro es una tarjeta. */
+  function cardHtml(r, i, sel) {
+    const on = sel.has(r.id);
+    const tarde = ['Pendiente', 'Solicitado', 'Aprobado'].includes(r.estado_viatico) && demorado(r);
+    return `<tr data-idx="${i}" tabindex="0" class="fila-tarjeta ${on ? 'selected' : ''}" aria-selected="${on}"><td>
+      <div class="ft-top"><span class="dt-check"><input type="checkbox" data-sel aria-label="Seleccionar registro" ${on ? 'checked' : ''}></span>
+        <span class="mono">${esc(fmtPeriod(r.fecha_desde, r.fecha_hasta))}</span>
+        <button type="button" class="icon-btn sm ghost" data-act="row-menu" aria-label="Acciones del registro" aria-haspopup="menu"><i class="fa-solid fa-ellipsis-vertical"></i></button></div>
+      <strong class="clamp">${esc(r.actividad || 'Sin descripción')}</strong>
+      <span class="muted">${esc(r.lugar || '—')}${r.numero_expediente ? ` · Exp. ${esc(r.numero_expediente)}` : ''}</span>
+      <div class="ft-pie"><span>${viaticoBadge(r.estado_viatico, esc)}${tarde ? `<small class="seg-dias">${fmtNumber(diasDesde(r))} días</small>` : ''}</span>
+        <span class="mono">${(r.imagenes || []).length ? `<i class="fa-solid fa-image" aria-label="Tiene fotos"></i> ` : ''}${fmtNumber(r.km_recorrido)} km · <b>Gs ${fmtNumber(r.monto)}</b></span></div>
+    </td></tr>`;
+  }
+
   function rowHtml(r, i, cols, sel) {
+    if (celular.matches) return cardHtml(r, i, sel);
     return `
       <tr data-idx="${i}" tabindex="0" class="${sel.has(r.id) ? 'selected' : ''}" aria-selected="${sel.has(r.id)}">
         <td class="dt-check sticky-l0"><input type="checkbox" data-sel aria-label="Seleccionar registro" ${sel.has(r.id) ? 'checked' : ''}></td>
@@ -326,12 +349,13 @@ export function mountDataTable(container, opts) {
     openContextMenu(x, y, [
       { header: `${fmtDate(row.fecha_desde)} · ${String(row.lugar || '').slice(0, 28)}` },
       { label: 'Ver detalle', icon: 'fa-eye', onClick: () => opts.onOpen(row, 'general') },
-      { label: 'Editar', icon: 'fa-pen', onClick: () => opts.onEdit(row) },
+      ...(puedeEditar() ? [{ label: 'Editar', icon: 'fa-pen', onClick: () => opts.onEdit(row) },
+        { label: 'Duplicar viaje', icon: 'fa-copy', onClick: () => opts.onDuplicate(row) }] : []),
+      { label: 'Informe PDF', icon: 'fa-file-pdf', onClick: () => opts.onPdf(row) },
       { label: 'Ver evidencias', icon: 'fa-images', hint: String(imgs), disabled: !imgs, onClick: () => opts.onOpen(row, 'evid') },
       { label: 'Copiar N° expediente', icon: 'fa-copy', disabled: !row.numero_expediente, onClick: async () => toast((await copyText(row.numero_expediente)) ? 'N° de expediente copiado' : 'No se pudo copiar', 'info', { timeout: 2000 }) },
       { label: selected ? 'Quitar de la selección' : 'Agregar a la selección', icon: selected ? 'fa-regular fa-square-minus' : 'fa-regular fa-square-check', onClick: () => toggleSel(row) },
-      { divider: true },
-      { label: 'Eliminar', icon: 'fa-trash', danger: true, onClick: () => opts.onDelete(row) },
+      ...(puedeEditar() ? [{ divider: true }, { label: 'Eliminar', icon: 'fa-trash', danger: true, onClick: () => opts.onDelete(row) }] : []),
     ]);
   }
 
@@ -363,13 +387,15 @@ export function mountDataTable(container, opts) {
     if (!onlySelected) {
       items.push({ header: `Resultados filtrados (${fmtNumber(s.table.total)})` },
         { label: 'CSV (separado por ;)', icon: 'fa-file-csv', onClick: () => opts.onExport('csv', { selectedOnly: false }) },
-        { label: 'Excel (.xlsx)', icon: 'fa-file-excel', onClick: () => opts.onExport('xlsx', { selectedOnly: false }) });
+        { label: 'Excel (.xlsx)', icon: 'fa-file-excel', onClick: () => opts.onExport('xlsx', { selectedOnly: false }) },
+        { label: 'Informe PDF para firmar', icon: 'fa-file-pdf', onClick: () => opts.onExport('pdf', { selectedOnly: false }) });
     }
     if (s.selection.size) {
       if (items.length) items.push({ divider: true });
       items.push({ header: `Seleccionados (${fmtNumber(s.selection.size)})` },
         { label: 'CSV (separado por ;)', icon: 'fa-file-csv', onClick: () => opts.onExport('csv', { selectedOnly: true }) },
-        { label: 'Excel (.xlsx)', icon: 'fa-file-excel', onClick: () => opts.onExport('xlsx', { selectedOnly: true }) });
+        { label: 'Excel (.xlsx)', icon: 'fa-file-excel', onClick: () => opts.onExport('xlsx', { selectedOnly: true }) },
+        { label: 'Informe PDF para firmar', icon: 'fa-file-pdf', onClick: () => opts.onExport('pdf', { selectedOnly: true }) });
     }
     openMenuAt(anchor, items, { align: 'right' });
   }
@@ -498,6 +524,9 @@ export function mountDataTable(container, opts) {
     if (act === 'sel-delete') opts.onDeleteMany?.([...getState().selection.keys()]);
     if (act === 'sel-clear') setState({ selection: new Map() });
   });
+
+  $('[data-orden]').addEventListener('change', (e) => { const [field, dir] = e.target.value.split('|'); setQuery({ sort: { field, dir } }); });
+  celular.addEventListener('change', () => { renderBody(); });
 
   $('[data-pagesize]').addEventListener('change', (e) => {
     const n = Number(e.target.value);

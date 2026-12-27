@@ -12,6 +12,7 @@ todos los domingos a las 05:00 (hora de Paraguay). También se puede ejecutar a 
 |---|---|
 | `ultimo/actividades1.csv` | Respaldo más reciente, listo para abrir en Excel |
 | `ultimo/actividades1.json` | Respaldo más reciente, copia exacta de todas las columnas (para restaurar) |
+| `ultimo/perfiles.json`, `ultimo/historial.json` | Usuarios e historial de cambios (desde la v4) |
 | `AAAA-MM-DD/` | Respaldo de cada semana (se conservan todos) |
 | `imagenes/` | Fotos/evidencias adjuntas a los registros |
 | `RESUMEN.md` | Historial: fecha, cantidad de registros e imágenes de cada respaldo |

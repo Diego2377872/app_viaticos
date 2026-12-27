@@ -3,7 +3,8 @@
  * Implementa la MISMA interfaz que actividadesService para probar la interfaz con
  * grandes volúmenes sin tocar la base de datos real. Simula latencia de red.
  */
-import { ANIO_ACTUAL } from '../config.js';
+import { ANIO_ACTUAL, FECHA_ETAPA } from '../config.js';
+import { todayISO } from '../utils/format.js';
 import { compileMatcher } from './queryModel.js';
 import { computeSummary } from '../utils/stats.js';
 
@@ -42,6 +43,7 @@ export function createMockService(n) {
     const ki = 10000 + Math.floor(rand() * 90000);
     const kr = 5 + Math.floor(rand() * 480);
     const viatico = rand() < 0.6 ? 'Sí' : 'No';
+    const estado = viatico === 'Sí' ? (rand() < 0.02 ? 'Cobrado' : 'Rendido') : ['Pendiente', 'Solicitado', 'Aprobado'][Math.floor(rand() * 3)];
     const lugar = pick(LUGARES);
     data.push({
       id: `demo-${String(i + 1).padStart(7, '0')}`,
@@ -52,10 +54,22 @@ export function createMockService(n) {
       numero_cuaderno: `CU-${y}-${pad(1 + Math.floor(rand() * 40))}`,
       numero_expediente: `EXP-${y}-${String(1 + Math.floor(rand() * 999)).padStart(3, '0')}`,
       km_inicial: ki, km_final: ki + kr, km_recorrido: kr,
-      viatico, monto: Math.round((80000 + rand() * 420000) / 1000) * 1000,
+      viatico, estado_viatico: estado, version: 1, eliminado_en: null, fecha_cobro: estado === 'Cobrado' ? hasta : null,
+      monto: Math.round((80000 + rand() * 420000) / 1000) * 1000,
       observaciones: rand() < 0.35 ? pick(OBS) : '',
       imagenes: [],
     });
+  }
+
+  const historial = [];
+  const anotar = (registro_id, accion, cambios) => historial.unshift({ registro_id, accion, cambios, usuario: 'Demostración', cuando: new Date().toISOString() });
+  /** Mismas reglas que el disparador de la base. */
+  function etapa(r) {
+    if (r.estado_viatico === 'No corresponde' && r.monto > 0) r.estado_viatico = 'Pendiente';
+    r.viatico = ['Cobrado', 'Rendido'].includes(r.estado_viatico) ? 'Sí' : 'No';
+    const f = FECHA_ETAPA[r.estado_viatico];
+    if (f) r[f] = r[f] || todayISO();
+    return r;
   }
 
   const listeners = new Set();
@@ -107,29 +121,36 @@ export function createMockService(n) {
     },
     async create(p) {
       await delay(120);
-      const rec = { ...p, id: `demo-new-${Date.now()}`, created_at: new Date().toISOString() };
-      data.unshift(rec); emit('INSERT'); return rec;
+      const rec = etapa({ ...p, id: `demo-new-${Date.now()}`, created_at: new Date().toISOString(), version: 1, eliminado_en: null });
+      data.unshift(rec); anotar(rec.id, 'crear', {}); emit('INSERT'); return rec;
     },
     async update(id, p) {
       await delay(120);
       const i = data.findIndex((r) => r.id === id);
       if (i < 0) throw new Error('El registro no existe.');
-      data[i] = { ...data[i], ...p }; emit('UPDATE'); return data[i];
+      const antes = data[i];
+      data[i] = etapa({ ...antes, ...p, version: antes.version + 1 });
+      anotar(id, 'editar', Object.fromEntries(Object.keys(p).filter((k) => String(antes[k] ?? '') !== String(p[k] ?? '')).map((k) => [k, [antes[k] ?? null, p[k]]])));
+      emit('UPDATE'); return data[i];
     },
-    async remove(id) {
-      await delay(100);
-      const i = data.findIndex((r) => r.id === id);
-      if (i < 0) throw new Error('El registro no existe.');
-      data.splice(i, 1); emit('DELETE');
-    },
-    async removeMany(ids) {
-      await delay(140);
+    async papelera(ids, si) {
+      await delay(120);
       const set = new Set(ids);
       let k = 0;
-      for (let i = data.length - 1; i >= 0; i -= 1) if (set.has(data[i].id)) { data.splice(i, 1); k += 1; }
-      emit('DELETE'); return k;
+      data.forEach((r) => { if (set.has(r.id) && !!r.eliminado_en !== si) { r.eliminado_en = si ? new Date().toISOString() : null; anotar(r.id, si ? 'papelera' : 'restaurar', {}); k += 1; } });
+      emit('UPDATE'); return k;
     },
-    async uploadImages(files) { return { urls: files.map((f) => URL.createObjectURL(f)), failed: [] }; },
+    async listarPapelera() { return data.filter((r) => r.eliminado_en); },
+    async borrarDefinitivo(r) { data.splice(data.findIndex((x) => x.id === r.id), 1); emit('DELETE'); },
+    async seguimiento() {
+      return data.filter((r) => !r.eliminado_en && (['Pendiente', 'Solicitado', 'Aprobado'].includes(r.estado_viatico) || (r.estado_viatico === 'Cobrado' && r.fecha_cobro)))
+        .sort((a, b) => (a.fecha_hasta < b.fecha_hasta ? -1 : 1));
+    },
+    async ultimoKm() { return data.filter((r) => !r.eliminado_en && r.fecha_hasta <= todayISO()).reduce((a, r) => (!a || r.fecha_hasta > a.fecha_hasta ? r : a), null); },
+    async historial(id) { return historial.filter((h) => h.registro_id === id); },
+    async usuarios() { return []; },
+    async firmar() {},
+    async uploadImages(fotos) { return fotos.map((f) => URL.createObjectURL(f.file)); },
     subscribe(onChange, onStatus) {
       listeners.add(onChange);
       setTimeout(() => onStatus('DEMO'), 30);

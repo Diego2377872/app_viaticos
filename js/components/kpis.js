@@ -10,7 +10,7 @@ export function renderKpis(el, summary, { variant = 'full' } = {}) {
     { label: 'Registros', icon: 'fa-list-check', tone: 'primary', value: v((x) => fmtNumber(x.count)), sub: v((x) => `${fmtNumber(x.viajesCobrados)} con viático cobrado`) },
     { label: 'Km recorridos', icon: 'fa-road', tone: 'accent', value: v((x) => `${fmtNumber(x.totalKm)} km`), sub: v((x) => `Promedio ${fmtNumber(x.avgKm, 1)} km por viaje`) },
     { label: 'Viáticos cobrados', icon: 'fa-hand-holding-dollar', tone: 'success', value: v((x) => fmtMoney(x.cobrado)), sub: v((x) => `${fmtNumber(x.pctCobrado, 1)}% del monto registrado`) },
-    { label: 'Monto no cobrado', icon: 'fa-hourglass-half', tone: 'warning', value: v((x) => fmtMoney(x.pendiente)), sub: 'Registros con viático = No' },
+    { label: 'Monto no cobrado', icon: 'fa-hourglass-half', tone: 'warning', value: v((x) => fmtMoney(x.pendiente)), sub: 'Aún sin cobrar' },
   ];
   if (variant === 'full') {
     items.push(

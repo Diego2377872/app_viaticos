@@ -3,16 +3,18 @@
  *
  * La clave "anon" de Supabase es pública por diseño (se ejecuta en el navegador).
  * La protección real de los datos depende de las políticas RLS de la base de datos
- * (ver docs/supabase_recomendaciones.sql).
+ * (ver supabase/ y GUIA_V4.md).
  */
 export const CONFIG = Object.freeze({
   APP_NAME: 'Viajes UGR',
-  APP_VERSION: '3.0.0',
+  APP_VERSION: '4.0.0',
   SUPABASE_URL: 'https://jmyioejtexnzvdrimepp.supabase.co',
   SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpteWlvZWp0ZXhuenZkcmltZXBwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzA3NDI2NTUsImV4cCI6MjA4NjMxODY1NX0.ylaKDxa2bBqASroFO5JefLDVIDKhfX-hkBOAc1zYWBU',
-  SUPABASE_JS_URL: 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm',
-  CHART_JS_URL: 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js',
-  XLSX_URL: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
+  SUPABASE_JS_URL: 'vendor/supabase-2.121.0.js',
+  CHART_JS_URL: 'vendor/chart-4.4.1.js',
+  XLSX_URL: 'vendor/xlsx-0.18.5.js',
+  JSPDF_URL: 'vendor/jspdf-4.2.1.js',
+  AUTOTABLE_URL: 'vendor/jspdf-autotable-5.0.9.js',
   TABLE: 'actividades1',
   BUCKET: 'actividades-images',
   COUNT_MODE: 'exact',          // 'exact' | 'planned' | 'estimated' (usar 'planned' con >500k filas)
@@ -26,6 +28,9 @@ export const CONFIG = Object.freeze({
   DEFAULT_PAGE_SIZE: 25,
   SEARCH_DEBOUNCE_MS: 300,
   DEMO_MAX_ROWS: 500000,
+  ENLACE_FOTO_SEG: 4 * 3600,    // vigencia de los enlaces a las fotos
+  DIAS_ALERTA: 30,              // demora a partir de la cual un viático se marca en rojo
+  PDF_MAX_FILAS: 2000,
 });
 
 export const STORAGE_KEYS = Object.freeze({
@@ -33,9 +38,15 @@ export const STORAGE_KEYS = Object.freeze({
   QUERY: 'viaticos.lastQuery.v3',
   PENDING: 'pendientes',        // compatible con la versión anterior
   LEGACY_THEME: 'tema',
+  AUTH: 'viaticos.auth.v4',
+  PERFIL: 'viaticos.perfil.v4',
 });
 
 export const ANIO_ACTUAL = new Date().getFullYear();
+
+/** Etapas del viático. La base deriva de aquí el campo "viatico" (Sí = Cobrado o Rendido). */
+export const ESTADOS_VIATICO = ['No corresponde', 'Pendiente', 'Solicitado', 'Aprobado', 'Cobrado', 'Rendido'];
+export const FECHA_ETAPA = { Solicitado: 'fecha_solicitud', Aprobado: 'fecha_aprobacion', Cobrado: 'fecha_cobro', Rendido: 'fecha_rendicion' };
 
 export const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio',
   'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -54,7 +65,7 @@ export const COLUMNS = Object.freeze([
   { key: 'km_inicial', label: 'Km inicial', width: 110, type: 'number' },
   { key: 'km_final', label: 'Km final', width: 110, type: 'number' },
   { key: 'km_recorrido', label: 'Km total', width: 110, type: 'number', emphasis: true },
-  { key: 'viatico', label: 'Viático', width: 118, filter: 'select', options: ['Sí', 'No'], type: 'viatico' },
+  { key: 'estado_viatico', label: 'Viático', width: 150, filter: 'select', options: ESTADOS_VIATICO, type: 'viatico' },
   { key: 'monto', label: 'Monto (Gs)', width: 140, type: 'money' },
   { key: 'observaciones', label: 'Observaciones', width: 230, filter: 'text', type: 'longtext' },
   { key: 'imagenes', label: 'Evidencia', width: 130, sortable: false, type: 'images' },

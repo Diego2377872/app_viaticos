@@ -21,7 +21,7 @@ export function mountTopbar(el, { onNew, onRefresh }) {
       <span class="status-pill" data-status><span class="dot"></span><span class="label"></span></span>
       <button type="button" class="icon-btn" data-refresh title="Actualizar datos" aria-label="Actualizar datos"><i class="fa-solid fa-rotate"></i></button>
       <button type="button" class="icon-btn" data-theme-toggle title="Cambiar tema" aria-label="Cambiar tema"><i class="fa-solid fa-moon"></i></button>
-      <button type="button" class="btn btn-primary" data-new><i class="fa-solid fa-plus"></i><span>Nuevo</span></button>
+      <button type="button" class="btn btn-primary" data-new data-editar><i class="fa-solid fa-plus"></i><span>Nuevo</span></button>
     </div>`;
 
   const input = el.querySelector('#globalSearch');

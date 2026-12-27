@@ -8,9 +8,12 @@ import { confirmDialog } from './modal.js';
 import { toast } from './toast.js';
 import { getState } from '../core/store.js';
 import * as actions from '../core/actions.js';
-import { CONFIG } from '../config.js';
+import { CONFIG, ESTADOS_VIATICO } from '../config.js';
+import { openModal } from './modal.js';
+import { etiqueta, valor } from './recordDetail.js';
+import { prepararFoto, nombreFoto, urlFoto } from '../utils/imagenes.js';
 import { escapeHtml as esc, el, safeUrl } from '../utils/dom.js';
-import { todayISO, fmtNumber } from '../utils/format.js';
+import { todayISO, fmtNumber, fmtDate, fmtPeriod } from '../utils/format.js';
 import { validateRecord } from '../utils/validation.js';
 
 const F = (name, label, { type = 'text', value = '', required = false, full = false, attrs = '', list = '' } = {}) => `
@@ -20,14 +23,17 @@ const F = (name, label, { type = 'text', value = '', required = false, full = fa
     <small class="ferr" data-err="${name}" role="alert"></small>
   </div>`;
 
-export function openRecordForm({ record = null } = {}) {
+export function openRecordForm({ record = null, base = null } = {}) {
   const isEdit = !!record;
-  const r = record || {};
+  const r = record || (base ? { actividad: base.actividad, lugar: base.lugar, numero_cuaderno: base.numero_cuaderno, monto: base.monto, estado_viatico: base.monto > 0 ? 'Pendiente' : 'No corresponde' } : {});
+  const cliente_id = crypto.randomUUID();
+  let version = record?.version;
   const { permisos = [], lugares = [] } = getState().distinct || {};
   const existing = Array.isArray(r.imagenes) ? [...r.imagenes] : [];
   const newFiles = [];
   let dirty = false;
   let saving = false;
+  let preparando = 0;
 
   const form = el(`<form class="rform" novalidate autocomplete="off">
     <section class="fsec"><h4><span class="step-num">01</span> Período del viaje</h4><div class="fgrid">
@@ -55,11 +61,13 @@ export function openRecordForm({ record = null } = {}) {
       ${F('km_final', 'Km final', { type: 'number', value: r.km_final ?? '', attrs: 'min="0" step="1" inputmode="numeric" placeholder="0"' })}
       <div class="ffield"><label for="f-km_total">Total recorrido</label>
         <output id="f-km_total" class="readonly mono" data-kmtotal>${fmtNumber(r.km_recorrido || 0)} km</output></div>
-    </div></section>
+    </div>
+    <button type="button" class="btn btn-link btn-sm" data-ultimokm hidden></button></section>
 
     <section class="fsec"><h4><span class="step-num">05</span> Viático</h4><div class="fgrid">
-      <div class="ffield"><label for="f-viatico">Viático cobrado</label>
-        <select id="f-viatico" name="viatico"><option value="No" ${r.viatico !== 'Sí' ? 'selected' : ''}>No</option><option value="Sí" ${r.viatico === 'Sí' ? 'selected' : ''}>Sí</option></select></div>
+      <div class="ffield"><label for="f-estado_viatico">Etapa del viático</label>
+        <select id="f-estado_viatico" name="estado_viatico">${ESTADOS_VIATICO.map((v) => `<option ${v === (r.estado_viatico || 'Pendiente') ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        <small class="ferr" data-err="estado_viatico" role="alert"></small></div>
       ${F('monto', 'Monto (Gs)', { type: 'number', value: r.monto ?? '', attrs: 'min="0" step="1" inputmode="numeric" placeholder="0"' })}
     </div></section>
 
@@ -71,7 +79,7 @@ export function openRecordForm({ record = null } = {}) {
       <label class="dropzone" data-drop>
         <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
         <strong>Arrastre imágenes aquí o haga clic para seleccionar</strong>
-        <small>Máximo ${CONFIG.MAX_IMAGES} imágenes por registro · ${CONFIG.MAX_IMAGE_MB} MB cada una</small>
+        <small>Máximo ${CONFIG.MAX_IMAGES} imágenes por registro · las fotos pesadas se reducen solas</small>
         <input type="file" accept="image/*" multiple data-file>
       </label>
       <small class="ferr" data-err="imagenes" role="alert"></small>
@@ -90,8 +98,8 @@ export function openRecordForm({ record = null } = {}) {
   </div>`);
 
   const drawer = openDrawer({
-    title: isEdit ? 'Editar registro' : 'Nuevo registro',
-    subtitle: isEdit ? `ID ${r.id}` : 'Complete los datos del viaje',
+    title: isEdit ? 'Editar registro' : base ? 'Duplicar viaje' : 'Nuevo registro',
+    subtitle: isEdit ? fmtPeriod(r.fecha_desde, r.fecha_hasta) : base ? 'Revise las fechas, el kilometraje y el expediente' : 'Complete los datos del viaje',
     body: form,
     footer,
     width: 640,
@@ -117,7 +125,7 @@ export function openRecordForm({ record = null } = {}) {
 
   function renderPreviews() {
     prevEl.innerHTML = existing.map((u, i) => `
-      <div class="preview"><a href="${esc(safeUrl(u))}" target="_blank" rel="noopener"><img src="${esc(safeUrl(u))}" alt="Evidencia ${i + 1}" loading="lazy"></a>
+      <div class="preview"><a href="${esc(safeUrl(urlFoto(u)))}" target="_blank" rel="noopener"><img src="${esc(safeUrl(urlFoto(u)))}" alt="Evidencia ${i + 1}" loading="lazy"></a>
         <button type="button" data-rm-existing="${i}" aria-label="Quitar imagen ${i + 1}"><i class="fa-solid fa-xmark"></i></button></div>`).join('')
       + newFiles.map((f, i) => `
       <div class="preview"><img src="${f.url}" alt="${esc(f.file.name)}"><span class="tagnew">NUEVA</span>
@@ -125,15 +133,17 @@ export function openRecordForm({ record = null } = {}) {
     drop.classList.toggle('disabled', existing.length + newFiles.length >= CONFIG.MAX_IMAGES);
   }
 
-  function addFiles(list) {
+  async function addFiles(list) {
     const errEl = form.querySelector('[data-err="imagenes"]');
     errEl.textContent = '';
     for (const file of list) {
       if (existing.length + newFiles.length >= CONFIG.MAX_IMAGES) { errEl.textContent = `Máximo ${CONFIG.MAX_IMAGES} imágenes por registro`; break; }
-      if (!file.type.startsWith('image/')) { errEl.textContent = `“${file.name}” no es una imagen`; continue; }
-      if (file.size > CONFIG.MAX_IMAGE_MB * 1024 * 1024) { errEl.textContent = `“${file.name}” supera ${CONFIG.MAX_IMAGE_MB} MB`; continue; }
-      newFiles.push({ file, url: URL.createObjectURL(file) });
-      dirty = true;
+      preparando += 1;
+      try {
+        const lista = await prepararFoto(file);
+        if (existing.length + newFiles.length < CONFIG.MAX_IMAGES) newFiles.push({ file: lista, name: nombreFoto(lista), url: URL.createObjectURL(lista) });
+        dirty = true;
+      } catch (e) { errEl.textContent = e.message; } finally { preparando -= 1; }
     }
     renderPreviews();
   }
@@ -180,6 +190,7 @@ export function openRecordForm({ record = null } = {}) {
 
   async function submit() {
     if (saving) return;
+    if (preparando) { toast('Espere un momento: se están preparando las fotos', 'info'); return; }
     const ini = int('km_inicial');
     const fin = int('km_final');
     const montoRaw = parseFloat(val('monto')) || 0;
@@ -188,9 +199,10 @@ export function openRecordForm({ record = null } = {}) {
       actividad: val('actividad'), lugar: val('lugar'), permiso: val('permiso'),
       numero_cuaderno: val('numero_cuaderno'), numero_expediente: val('numero_expediente'),
       km_inicial: ini, km_final: fin, km_recorrido: fin >= ini ? fin - ini : 0,
-      viatico: val('viatico') || 'No', monto: Math.max(0, Math.round(montoRaw)),
+      estado_viatico: val('estado_viatico'), monto: Math.max(0, Math.round(montoRaw)),
       observaciones: val('observaciones'),
     };
+    payload.viatico = ['Cobrado', 'Rendido'].includes(payload.estado_viatico) ? 'Sí' : 'No';
     const errors = validateRecord(payload, { existingImages: existing.length, newFiles: newFiles.map((f) => f.file), montoRaw });
     if (Object.keys(errors).length) { showErrors(errors); toast('Revise los campos marcados', 'warning'); return; }
 
@@ -199,15 +211,9 @@ export function openRecordForm({ record = null } = {}) {
     btn.disabled = true;
     btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i><span>Guardando…</span>';
     try {
-      let urls = [];
-      if (newFiles.length) {
-        if (!navigator.onLine) throw new Error('Sin conexión: no es posible subir imágenes en este momento.');
-        const res = await actions.uploadImages(newFiles.map((f) => f.file));
-        urls = res.urls;
-        if (res.failed.length) toast(`No se pudieron subir: ${res.failed.join(', ')}`, 'warning');
-      }
-      payload.imagenes = [...existing, ...urls];
-      const result = await actions.saveRecord(isEdit ? r.id : null, payload);
+      payload.imagenes = [...existing];
+      if (!isEdit) payload.cliente_id = cliente_id;
+      const result = await actions.saveRecord(isEdit ? { ...r, version } : null, payload, newFiles.map(({ file, name }) => ({ file, name })));
       if (result?.queued) toast('Sin conexión: el registro se guardó en este dispositivo y se sincronizará al reconectar', 'warning', { timeout: 7000 });
       else toast(isEdit ? 'Registro actualizado' : 'Registro creado', 'success');
       dirty = false;
@@ -217,8 +223,35 @@ export function openRecordForm({ record = null } = {}) {
       saving = false;
       btn.disabled = false;
       btn.innerHTML = `<i class="fa-solid fa-floppy-disk"></i><span>${isEdit ? 'Guardar cambios' : 'Guardar registro'}</span>`;
-      toast(err.message, 'error');
+      if (err.actual) resolverConflicto(err.actual, payload);
+      else toast(err.message, 'error');
     }
+  }
+
+  /** Otra persona guardó antes: se muestran las diferencias y decide el usuario. */
+  function resolverConflicto(actual, mio) {
+    const ajenos = Object.keys(mio).filter((k) => JSON.stringify(actual[k] ?? '') !== JSON.stringify(r[k] ?? ''));
+    openModal({
+      title: 'Este registro cambió mientras lo editaba', size: 'md',
+      body: `<p>Otra persona guardó estos cambios:</p><ul class="conflicto">${ajenos.map((k) => `<li><strong>${esc(etiqueta(k))}:</strong> ${esc(valor(k, actual[k]))} <span class="muted">(usted tiene: ${esc(valor(k, mio[k]))})</span></li>`).join('') || '<li>Datos internos</li>'}</ul>
+        <p class="muted">Si guarda lo suyo, reemplazará esos valores. El historial conserva ambos.</p>`,
+      footer: [
+        { label: 'Seguir editando', variant: 'btn-ghost', onClick: (m) => m.close() },
+        { label: 'Descartar lo mío', variant: 'btn-ghost', onClick: (m) => { m.close(); drawer.close(true); actions.refreshAll(); } },
+        { label: 'Guardar lo mío', variant: 'btn-danger', onClick: (m) => { m.close(); version = actual.version; submit(); } },
+      ],
+    });
+  }
+
+  // Último kilometraje cargado: se ofrece, no se impone (puede ser otro vehículo).
+  if (!isEdit && navigator.onLine) {
+    actions.getService().ultimoKm().then((u) => {
+      if (!u) return;
+      const b = form.querySelector('[data-ultimokm]');
+      b.textContent = `Usar el último km registrado: ${fmtNumber(u.km_final)} (${fmtDate(u.fecha_hasta)})`;
+      b.hidden = false;
+      b.addEventListener('click', () => { form.elements.km_inicial.value = u.km_final; dirty = true; updateKm(); });
+    }).catch(() => {});
   }
 
   renderPreviews();

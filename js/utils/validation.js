@@ -17,6 +17,7 @@ export function validateRecord(d, { existingImages = 0, newFiles = [], montoRaw 
   if (d.km_inicial > 0 && d.km_final > 0 && d.km_final < d.km_inicial) {
     e.km_final = 'Debe ser mayor o igual al km inicial';
   }
+  if (montoRaw > 0 && d.estado_viatico === 'No corresponde') e.estado_viatico = 'Hay un monto cargado: elija otra etapa o deje el monto en 0';
   if (montoRaw < 0) e.monto = 'No puede ser negativo';
 
   const total = existingImages + newFiles.length;

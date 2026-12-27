@@ -1,5 +1,5 @@
 /**
- * Enrutador por hash (#/dashboard, #/registros, #/configuracion) con carga diferida:
+ * Enrutador por hash (#/registros, #/pendientes, #/dashboard, #/papelera, #/configuracion) con carga diferida:
  * cada módulo se descarga e inicializa solo la primera vez que se visita y luego se
  * conserva montado (mantiene scroll y estado al navegar).
  */
@@ -9,9 +9,11 @@ import { escapeHtml as esc } from '../utils/dom.js';
 const VIEWS = {
   dashboard: () => import('../views/dashboardView.js'),
   registros: () => import('../views/registrosView.js'),
+  pendientes: () => import('../views/seguimientoView.js'),
+  papelera: () => import('../views/papeleraView.js'),
   configuracion: () => import('../views/configView.js'),
 };
-export const ROUTE_TITLES = { dashboard: 'Dashboard', registros: 'Registros', configuracion: 'Configuración' };
+export const ROUTE_TITLES = { dashboard: 'Dashboard', registros: 'Registros', pendientes: 'Pendientes de cobro', papelera: 'Papelera', configuracion: 'Configuración' };
 const DEFAULT = 'registros';
 const mounted = {};
 

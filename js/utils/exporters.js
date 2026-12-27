@@ -15,9 +15,10 @@ export function toExportRows(rows) {
     'Km Final': r.km_final,
     'Km Total': r.km_recorrido,
     'Viático Cobrado': r.viatico,
+    'Etapa del viático': r.estado_viatico,
     'Monto': r.monto,
     'Observaciones': r.observaciones,
-    'Evidencias': (r.imagenes || []).join(' | '),
+    'Fotos adjuntas': (r.imagenes || []).length,
   }));
 }
 

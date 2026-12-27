@@ -2,7 +2,7 @@
 import { getState, subscribe } from '../core/store.js';
 import { COLUMNS } from '../config.js';
 import * as actions from '../core/actions.js';
-import { openNew, openEdit, openDetail } from '../core/recordFlows.js';
+import { openNew, openEdit, openDetail, openDuplicate } from '../core/recordFlows.js';
 import { mountScopeBar } from '../components/scopeBar.js';
 import { mountFilterBar } from '../components/filterPanel.js';
 import { mountDataTable } from '../components/dataTable.js';
@@ -18,7 +18,7 @@ export function mount(section) {
       </div>
       <div class="view-head-actions">
         <a class="btn btn-ghost" href="#/dashboard"><i class="fa-solid fa-chart-pie"></i><span>Ver dashboard</span></a>
-        <button type="button" class="btn btn-primary" data-new><i class="fa-solid fa-plus"></i><span>Nuevo registro</span></button>
+        <button type="button" class="btn btn-primary" data-new data-editar><i class="fa-solid fa-plus"></i><span>Nuevo registro</span></button>
       </div>
     </div>
     <div data-scope></div>
@@ -34,6 +34,8 @@ export function mount(section) {
     columns: COLUMNS,
     onOpen: (r, tab) => openDetail(r, tab),
     onEdit: (r) => openEdit(r),
+    onDuplicate: (r) => openDuplicate(r),
+    onPdf: (r) => actions.pdfViaje(r),
     onDelete: (r) => actions.deleteRecords([r.id]),
     onDeleteMany: (ids) => actions.deleteRecords(ids),
     onExport: (fmt, o) => actions.exportData(fmt, o),

@@ -4,17 +4,19 @@
  * funciones: no accede directamente a Supabase.
  */
 import { getState, setState, subscribe } from './store.js';
-import { ANIO_ACTUAL, STORAGE_KEYS } from '../config.js';
-import { EMPTY_FILTERS, savableQuery, normalizeQuery } from '../services/queryModel.js';
+import { ANIO_ACTUAL, CONFIG } from '../config.js';
+import { EMPTY_FILTERS, savableQuery, normalizeQuery, describeFilters, scopeLabel } from '../services/queryModel.js';
 import { exportCSV, exportXLSX } from '../utils/exporters.js';
 import { todayISO } from '../utils/format.js';
 import { toast } from '../components/toast.js';
 import { confirmDialog } from '../components/modal.js';
+import * as cola from './pendientesOffline.js';
 
 let service = null;
 let tableReq = 0;
 let summaryReq = 0;
 let countReq = 0;
+let segReq = 0;
 let lastLocalWrite = 0;
 let tTimer, sTimer, rtTimer;
 
@@ -90,7 +92,8 @@ export async function loadDistinct() {
 
 export function refreshAll() {
   service.invalidate();
-  loadTable(); loadSummary(); loadScopeCounts(); loadDistinct();
+  loadTable(); loadSummary(); loadScopeCounts(); loadDistinct(); loadSeguimiento();
+  document.dispatchEvent(new CustomEvent('app:datos'));
 }
 
 export function startRealtime() {
@@ -106,63 +109,96 @@ export function startRealtime() {
 
 /* ------------------------------ Escrituras ------------------------------ */
 
-const readPending = () => { try { return JSON.parse(localStorage.getItem(STORAGE_KEYS.PENDING) || '[]'); } catch { return []; } };
-export const pendingCount = () => readPending().length;
+const usuario = () => getState().perfil?.id;
 
-export async function saveRecord(id, payload) {
-  if (!id && !navigator.onLine && service.mode === 'supabase') {
-    const pend = readPending();
-    pend.push({ datos: payload, queuedAt: new Date().toISOString() });
-    localStorage.setItem(STORAGE_KEYS.PENDING, JSON.stringify(pend));
-    setState({ pendingCount: pend.length });
-    return { queued: true };
-  }
+export async function contarPendientes() {
+  try { setState({ pendingCount: service.mode === 'supabase' ? (await cola.listar(usuario())).length : 0 }); } catch (e) { console.warn('[cola]', e); }
+}
+
+/** Guarda en el dispositivo un registro nuevo (con sus fotos) para enviarlo al reconectar. */
+async function encolar(payload, fotos) {
+  await cola.agregar({ cliente_id: payload.cliente_id, usuario: usuario(), guardado: new Date().toISOString(), datos: payload, fotos });
+  await contarPendientes();
+  return { queued: true };
+}
+
+/** fotos nuevas: [{ file, name }]; payload.imagenes: las que ya tenía. */
+export async function saveRecord(record, payload, fotos = []) {
+  const nuevo = !record;
+  const real = service.mode === 'supabase';
+  if (nuevo && !navigator.onLine && real) return encolar(payload, fotos);
   lastLocalWrite = Date.now();
-  const rec = id ? await service.update(id, payload) : await service.create(payload);
+  let rec;
+  try {
+    const urls = fotos.length ? await service.uploadImages(fotos) : [];
+    const datos = { ...payload, imagenes: [...(payload.imagenes || []), ...urls] };
+    rec = nuevo ? await service.create(datos) : await service.update(record.id, datos, record.version);
+  } catch (e) {
+    if (nuevo && e.red && real) return encolar(payload, fotos);
+    throw e;
+  }
   lastLocalWrite = Date.now();
   refreshAll();
   return rec;
 }
 
-export async function syncPending() {
-  if (service.mode !== 'supabase' || !navigator.onLine) return;
-  const pend = readPending();
-  if (!pend.length) return;
-  const rest = [];
-  let ok = 0;
-  for (const item of pend) {
-    try { lastLocalWrite = Date.now(); await service.create(item.datos); ok += 1; } catch { rest.push(item); }
-  }
-  if (rest.length) localStorage.setItem(STORAGE_KEYS.PENDING, JSON.stringify(rest));
-  else localStorage.removeItem(STORAGE_KEYS.PENDING);
-  setState({ pendingCount: rest.length });
-  if (ok) { toast(`${ok} registro(s) guardado(s) sin conexión se sincronizaron`, 'success'); refreshAll(); }
-  if (rest.length) toast(`${rest.length} registro(s) pendiente(s) no se pudieron sincronizar; se reintentará`, 'warning');
+/** Cambia solo la etapa del viático. */
+export async function cambiarEtapa(r, estado_viatico) {
+  try {
+    lastLocalWrite = Date.now();
+    await service.update(r.id, { estado_viatico }, r.version);
+    lastLocalWrite = Date.now();
+    toast(`Viático marcado como “${estado_viatico}”`, 'success');
+  } catch (e) { toast(e.actual ? 'Otra persona modificó este registro; se actualizó la lista.' : e.message, 'error'); }
+  refreshAll();
 }
 
-export const uploadImages = (files) => service.uploadImages(files);
+let sincronizando = null;
+/** Envía la cola. Una sola sincronización a la vez, también entre pestañas. */
+export function syncPending() {
+  if (service.mode !== 'supabase' || !navigator.onLine) return Promise.resolve();
+  sincronizando ||= (navigator.locks
+    ? navigator.locks.request('viajes-ugr-sync', enviarCola)
+    : enviarCola()).catch((e) => console.warn('[sincronización]', e)).finally(() => { sincronizando = null; });
+  return sincronizando;
+}
+
+async function enviarCola() {
+  await cola.migrarAnteriores();
+  let ok = 0;
+  let mal = null;
+  for (const item of await cola.listar(usuario())) {
+    try {
+      lastLocalWrite = Date.now();
+      const urls = item.fotos?.length ? await service.uploadImages(item.fotos) : [];
+      await service.create({ ...item.datos, cliente_id: item.cliente_id, imagenes: [...(item.datos.imagenes || []), ...urls] });
+      await cola.quitar(item.cliente_id);
+      ok += 1;
+    } catch (e) {
+      mal = e;
+      if (e.red) break;
+    }
+  }
+  await contarPendientes();
+  if (ok) { toast(`${ok} registro(s) guardado(s) sin conexión se sincronizaron`, 'success'); refreshAll(); }
+  if (mal && !mal.red) toast(`Hay registros que no se pudieron enviar: ${mal.message}`, 'warning', { timeout: 9000 });
+}
 
 export async function deleteRecords(ids) {
   if (!ids.length) return false;
   const many = ids.length > 1;
   const ok = await confirmDialog({
-    title: many ? `Eliminar ${ids.length} registros` : 'Eliminar registro',
-    message: many
-      ? `Se eliminarán definitivamente ${ids.length} registros seleccionados. Esta acción no se puede deshacer.`
-      : 'El registro se eliminará definitivamente. Esta acción no se puede deshacer.',
-    confirmLabel: 'Eliminar', danger: true,
+    title: many ? `Enviar ${ids.length} registros a la papelera` : 'Enviar a la papelera',
+    message: 'Podrá restaurarlo cuando quiera desde la Papelera.',
+    confirmLabel: 'Enviar a la papelera', danger: true,
   });
   if (!ok) return false;
   try {
     lastLocalWrite = Date.now();
-    if (many) {
-      const n = await service.removeMany(ids);
-      if (n < ids.length) toast(`Se eliminaron ${n} de ${ids.length} registros (revise permisos)`, 'warning');
-      else toast(`${n} registros eliminados`, 'success');
-    } else {
-      await service.remove(ids[0]);
-      toast('Registro eliminado', 'success');
-    }
+    let n = 0;
+    for (let i = 0; i < ids.length; i += 100) n += await service.papelera(ids.slice(i, i + 100), true);
+    if (!n) throw new Error('No se modificó ningún registro (revise sus permisos).');
+    toast(`${n} registro(s) en la papelera`, 'success');
     lastLocalWrite = Date.now();
     const sel = new Map(getState().selection);
     ids.forEach((i) => sel.delete(i));
@@ -173,6 +209,29 @@ export async function deleteRecords(ids) {
     toast(e.message, 'error');
     return false;
   }
+}
+
+export async function restaurar(id) {
+  try {
+    lastLocalWrite = Date.now();
+    if (!(await service.papelera([id], false))) throw new Error('No tiene permiso para restaurar.');
+    toast('Registro restaurado', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+  refreshAll();
+}
+
+export async function borrarDefinitivo(r) {
+  if (!(await confirmDialog({ title: 'Borrar definitivamente', message: 'Se borrarán el registro y sus fotos. Esta acción no se puede deshacer.', confirmLabel: 'Borrar para siempre', danger: true }))) return;
+  try { lastLocalWrite = Date.now(); await service.borrarDefinitivo(r); toast('Registro borrado', 'success'); } catch (e) { toast(e.message, 'error'); }
+  refreshAll();
+}
+
+export async function loadSeguimiento() {
+  const id = ++segReq;
+  try {
+    const rows = await service.seguimiento();
+    if (id === segReq) setState({ seguimiento: { rows, loading: false, error: null } });
+  } catch (e) { if (id === segReq) setState((s) => ({ seguimiento: { ...s.seguimiento, loading: false, error: e.message } })); }
 }
 
 /* ------------------------------ Exportación ------------------------------ */
@@ -190,15 +249,29 @@ export async function exportData(format, { selectedOnly = false } = {}) {
     const q = s.query;
     const scope = q.scope === 'actual' ? `Anio_${ANIO_ACTUAL}` : `Archivo_${q.archivoAnio || 'todos'}`;
     const name = `Viajes_UGR_${scope}${selectedOnly ? '_seleccion' : ''}_${todayISO()}`;
-    if (format === 'csv') exportCSV(rows, `${name}.csv`);
+    if (format === 'pdf') {
+      if (rows.length > CONFIG.PDF_MAX_FILAS) { toast(`Son ${rows.length} registros. Filtre por mes o por año para el PDF (máximo ${CONFIG.PDF_MAX_FILAS}).`, 'warning', { timeout: 7000 }); return; }
+      const { informeListado } = await import('../utils/pdf.js');
+      await informeListado(rows, { titulo: selectedOnly ? 'Registros seleccionados' : [scopeLabel(q), ...describeFilters(q).map((c) => c.label)].join(' · '), nombre: s.perfil?.nombre, archivo: `${name}.pdf` });
+    } else if (format === 'csv') exportCSV(rows, `${name}.csv`);
     else await exportXLSX(rows, `${name}.xlsx`);
-    toast(`${rows.length} registro(s) exportado(s) a ${format === 'csv' ? 'CSV' : 'Excel'}`, 'success');
+    toast(`${rows.length} registro(s) exportado(s) a ${{ csv: 'CSV', xlsx: 'Excel', pdf: 'PDF' }[format]}`, 'success');
   } catch (e) {
     toast(`Error al exportar: ${e.message}`, 'error');
   }
 }
 
 /* ------------------------------ Filtros ------------------------------ */
+
+/** Informe PDF de un viaje, con sus fotos. */
+export async function pdfViaje(r) {
+  try {
+    toast('Preparando PDF…', 'info', { timeout: 2000 });
+    await service.firmar([r]);
+    const { informeViaje } = await import('../utils/pdf.js');
+    await informeViaje(r, getState().perfil?.nombre);
+  } catch (e) { toast(`No se pudo crear el PDF: ${e.message}`, 'error'); }
+}
 
 export function clearAllFilters() {
   setState((s) => ({ query: { ...s.query, search: '', filters: { ...EMPTY_FILTERS }, columnFilters: {}, page: 1 } }));

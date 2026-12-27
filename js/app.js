@@ -6,9 +6,10 @@
  *   services/    → acceso a datos (Supabase o simulador) + modelo de consultas
  *   utils/       → formato, validación, exportación, seguridad
  */
-import { CONFIG, STORAGE_KEYS } from './config.js';
+import { CONFIG, STORAGE_KEYS, ANIO_ACTUAL } from './config.js';
 import { initStore, getState, setState, subscribe, setUi } from './core/store.js';
 import { normalizeQuery } from './services/queryModel.js';
+import { vigilarSesion } from './core/sesion.js';
 import { createDataSource } from './services/dataSource.js';
 import * as actions from './core/actions.js';
 import { startRouter } from './core/router.js';
@@ -59,6 +60,8 @@ function renderBanners(s, svc) {
 }
 
 function renderFatal(err) {
+  document.getElementById('app').hidden = false;
+  document.getElementById('login-root').hidden = true;
   document.getElementById('boot')?.remove();
   const c = document.getElementById('content');
   c.insertAdjacentHTML('afterbegin', `<div class="card state-box error fatal"><i class="fa-solid fa-plug-circle-xmark"></i>
@@ -82,6 +85,8 @@ async function boot() {
     scopeCounts: { actual: null, archivo: null },
     online: navigator.onLine,
     pendingCount: 0,
+    perfil: null,
+    seguimiento: { rows: [], loading: true, error: null },
     dataMode: null,
   });
   applyPrefsToDom(prefs);
@@ -100,20 +105,24 @@ async function boot() {
   mountTopbar(document.getElementById('topbar'), { onNew: () => openNew(), onRefresh: () => actions.refreshAll() });
 
   let service;
+  let perfil;
   try {
-    service = await createDataSource();
+    ({ service, perfil } = await createDataSource());
   } catch (err) {
     setState({ connection: 'CHANNEL_ERROR' });
     renderFatal(err);
     return;
   }
-  setState({ dataMode: service.mode, pendingCount: actions.pendingCount() });
+  setState({ dataMode: service.mode, perfil });
+  document.documentElement.dataset.rol = perfil.rol;
   subscribe((s, p) => {
     if (s.dataMode !== p.dataMode || s.online !== p.online || s.pendingCount !== p.pendingCount) renderBanners(s, service);
   });
   renderBanners(getState(), service);
 
   actions.initActions(service);
+  vigilarSesion();
+  actions.contarPendientes();
   actions.refreshAll();
   actions.startRealtime();
   await startRouter();
@@ -121,6 +130,13 @@ async function boot() {
   actions.syncPending();
 
   window.addEventListener('online', () => { setState({ online: true }); toast('Conexión restablecida', 'success'); actions.syncPending(); actions.refreshAll(); });
+  // Año nuevo con la pestaña abierta: se recarga para que “Año activo” sea el correcto
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (new Date().getFullYear() !== ANIO_ACTUAL && !document.querySelector('.drawer-layer')) { location.reload(); return; }
+    actions.syncPending();
+  });
+  setInterval(() => { if (getState().pendingCount) actions.syncPending(); }, 60000);
   window.addEventListener('offline', () => { setState({ online: false }); toast('Sin conexión a internet', 'warning'); });
 
   document.addEventListener('keydown', (e) => {
@@ -140,5 +156,7 @@ async function boot() {
   // Exposición mínima para diagnóstico desde la consola del navegador
   window.__viajesUGR = { getState, version: CONFIG.APP_VERSION };
 }
+
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('[sin conexión]', e));
 
 boot().catch((err) => { console.error(err); renderFatal(err); });
